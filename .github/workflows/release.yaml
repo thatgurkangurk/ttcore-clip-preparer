@@ -49,12 +49,6 @@ jobs:
           key: ${{ matrix.target }}-fast
           cache-all-crates: true
 
-      - name: Install mold
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          sudo apt install --assume-yes mold
-
       - name: Build
         shell: bash
         run: |

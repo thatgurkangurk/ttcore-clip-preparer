@@ -1,26 +1,26 @@
 [package]
 name = "ttcore-clip-preparer"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.102"
-clap = { version = "4.6.1", features = ["derive"] }
-colored = "3.1.1"
-config = { version = "0.15.19", default-features = false, features = ["toml"] }
-convert_case = "0.11.0"
-dialoguer = "0.12.0"
-ffmpeg-sidecar = "2.6.0"
-futures-util = "0.3.32"
-indicatif = "0.18.4"
-reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "stream"] }
-self_update = { version = "0.44.0", default-features = false, features = ["rustls", "reqwest"] }
-serde = { version = "1.0.228", features = ["derive"] }
-tabled = { version = "0.20.0", features = ["ansi"] }
-tempfile = "3.27.0"
-tokio = { version = "1.52.1", features = ["fs", "macros", "process", "rt-multi-thread"] }
-toml = "1.1.2"
-url = { version = "2.5.8", features = ["serde"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+colored = "3"
+config = { version = "0.15", default-features = false, features = ["toml"] }
+convert_case = "0.11"
+dialoguer = "0.12"
+ffmpeg-sidecar = "2"
+futures-util = "0.3"
+indicatif = "0.18"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+self_update = { version = "0.44", default-features = false, features = ["rustls", "reqwest"] }
+serde = { version = "1", features = ["derive"] }
+tabled = { version = "0.20", features = ["ansi"] }
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "macros", "process", "rt-multi-thread"] }
+toml = "1"
+url = { version = "2", features = ["serde"] }
 
 [profile.dev]
 opt-level = 0

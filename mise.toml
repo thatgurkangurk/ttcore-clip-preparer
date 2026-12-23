@@ -1,2 +1,3 @@
 [tools]
+mold = "latest"
 rust = { version = "latest", targets = "x86_64-pc-windows-gnu", components = "llvm-tools-preview" }

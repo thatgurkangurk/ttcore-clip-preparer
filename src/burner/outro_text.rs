@@ -50,7 +50,7 @@ pub async fn process_outro_text(
 
     let font_path_str = config.fs.font_file.to_string_lossy().replace('\\', "\\\\");
     let y_bottom = format!("h-({FONT_SIZE}+{PADDING_BOTTOM})");
-    let y_top = format!("h-({FONT_SIZE}*2+{PADDING_BOTTOM}+{LINE_SPACING})");
+    let y_top = format!("h-({FONT_SIZE}*2+{PADDING_BOTTOM}+{LINE_SPACING}+({FONT_SIZE}/8))");
 
     let duration_sec = get_video_duration_sec(&video_path)?;
 
