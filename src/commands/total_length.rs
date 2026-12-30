@@ -11,6 +11,9 @@ use crate::{
     download::download_file_into_temp_dir,
 };
 
+const MAX_CONCURRENT_DOWNLOADS: usize = 32;
+const MAX_CONCURRENT_PROBES: usize = 8;
+
 pub async fn handle(api_client: &ApiClient, video_id: &str) -> Result<Duration> {
     let temp_dir = Arc::new(tempdir()?);
 
@@ -24,7 +27,9 @@ pub async fn handle(api_client: &ApiClient, video_id: &str) -> Result<Duration> 
         return Ok(Duration::ZERO);
     }
 
-    let semaphore = Arc::new(Semaphore::new(5));
+    let download_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
+    let probe_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES));
+    let ffprobe_path = Arc::new(get_local_ffmpeg_paths().ffprobe);
 
     let pb = ProgressBar::new(total_clips as u64);
     pb.set_style(
@@ -40,38 +45,50 @@ pub async fn handle(api_client: &ApiClient, video_id: &str) -> Result<Duration> 
 
     for clip in res.clips {
         let client = api_client.client.clone();
-        let url = clip.url.clone();
-        let temp_dir_clone = Arc::clone(&temp_dir);
-        let sem = Arc::clone(&semaphore);
+        let url = clip.url;
+        let temp_dir = Arc::clone(&temp_dir);
+        let download_sem = Arc::clone(&download_sem);
+        let probe_sem = Arc::clone(&probe_sem);
+        let ffprobe_path = Arc::clone(&ffprobe_path);
         let pb_task = pb.clone();
 
-        let permit = sem.acquire_owned().await.context("semaphore closed")?;
-
         set.spawn(async move {
-            let _permit = permit;
+            let file_path = {
+                let _permit = download_sem
+                    .acquire_owned()
+                    .await
+                    .context("download semaphore closed")?;
+                download_file_into_temp_dir(&url, &temp_dir, &client).await?
+            };
 
-            let file_path = download_file_into_temp_dir(&url, &temp_dir_clone, &client).await?;
+            let duration = {
+                let _permit = probe_sem
+                    .acquire_owned()
+                    .await
+                    .context("probe semaphore closed")?;
 
-            let output = Command::new(get_local_ffmpeg_paths().ffprobe)
-                .args([
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                ])
-                .arg(&file_path)
-                .output()
-                .await?;
+                let output = Command::new(ffprobe_path.as_ref())
+                    .args([
+                        "-v",
+                        "error",
+                        "-show_entries",
+                        "format=duration",
+                        "-of",
+                        "default=noprint_wrappers=1:nokey=1",
+                    ])
+                    .arg(&file_path)
+                    .output()
+                    .await?;
 
-            if !output.status.success() {
-                anyhow::bail!("ffprobe failed for {}", file_path.display());
-            }
+                if !output.status.success() {
+                    anyhow::bail!("ffprobe failed for {}", file_path.display());
+                }
 
-            let duration_str = String::from_utf8_lossy(&output.stdout);
-            let duration: f64 = duration_str.trim().parse()?;
+                let duration_str = String::from_utf8_lossy(&output.stdout);
+                duration_str.trim().parse::<f64>()?
+            };
 
+            let _ = tokio::fs::remove_file(&file_path).await;
             pb_task.inc(1);
 
             Ok::<f64, anyhow::Error>(duration)
