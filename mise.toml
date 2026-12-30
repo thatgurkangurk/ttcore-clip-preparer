@@ -1,3 +1,5 @@
 [tools]
+jq = "latest"
+just = "latest"
 mold = "latest"
-rust = { version = "latest", targets = "x86_64-pc-windows-gnu", components = "llvm-tools-preview" }
+rust = { version = "stable", targets = "x86_64-pc-windows-gnu", components = "llvm-tools-preview" }
