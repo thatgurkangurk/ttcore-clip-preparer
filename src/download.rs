@@ -12,14 +12,60 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
+
+const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct UserInfo<'a> {
     pub user_id: Cow<'a, str>,
     pub display_name: Cow<'a, str>,
     pub username: Cow<'a, str>,
+}
+
+async fn send_get_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+    max_attempts: usize,
+) -> Result<reqwest::Response> {
+    let mut last_err = None;
+
+    for attempt in 1..=max_attempts {
+        let req = client
+            .get(url)
+            .header(reqwest::header::USER_AGENT, DEFAULT_USER_AGENT);
+
+        match req.send().await {
+            Ok(resp) => match resp.error_for_status() {
+                Ok(ok_resp) => return Ok(ok_resp),
+                Err(err)
+                    if err
+                        .status()
+                        .is_some_and(|s| s.is_server_error() || s.as_u16() == 429) =>
+                {
+                    last_err =
+                        Some(anyhow::Error::from(err).context("server returned retryable status"));
+                }
+                Err(err) => {
+                    return Err(
+                        anyhow::Error::from(err).context("server returned an error status code")
+                    );
+                }
+            },
+            Err(err) => {
+                last_err = Some(anyhow::Error::from(err).context("failed to send HTTP request"));
+            }
+        }
+
+        if attempt < max_attempts {
+            let backoff = Duration::from_millis(300 * (1 << (attempt - 1)));
+            tokio::time::sleep(backoff).await;
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("failed to send HTTP request")))
 }
 
 pub async fn download_file_into_temp_dir(
@@ -35,27 +81,31 @@ pub async fn download_file_into_temp_dir(
 
     let dest_path = temp_dir.path().join(file_name);
 
-    let mut response = client
-        .get(file_url.as_str())
-        .send()
-        .await
-        .context("failed to send HTTP request")?
-        .error_for_status()
-        .context("server returned an error status code")?;
+    let mut response = send_get_with_retry(client, file_url.as_str(), 3).await?;
 
     let mut dest_file = tokio::fs::File::create(&dest_path)
         .await
         .with_context(|| format!("failed to create file at {}", dest_path.display()))?;
 
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .context("error reading response chunk")?
-    {
-        dest_file
-            .write_all(&chunk)
+    let write_res: Result<()> = async {
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .context("failed to write chunk to disk")?;
+            .context("error reading response chunk")?
+        {
+            dest_file
+                .write_all(&chunk)
+                .await
+                .context("failed to write chunk to disk")?;
+        }
+        dest_file.flush().await.context("failed to flush file")?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = write_res {
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        return Err(err);
     }
 
     Ok(dest_path)
@@ -89,57 +139,75 @@ async fn download_clip(
         .join(&author_snake)
         .join("user_info.toml");
 
-    tokio::fs::create_dir_all(&video_dir).await?;
-    let user_info = clip.overridden_profile_data.as_ref().map_or_else(
-        || UserInfo {
-            user_id: Cow::Borrowed(clip.creator.id.as_str()),
-            display_name: Cow::Borrowed(clip.creator.name.as_str()),
-            username: Cow::Owned(format!("@{}", clip.creator.username)),
-        },
-        |profile| UserInfo {
-            user_id: Cow::Owned(format!("profile_{}", profile.id)),
-            display_name: Cow::Borrowed(profile.line1.as_str()),
-            username: Cow::Borrowed(profile.line2.as_str()),
-        },
-    );
+    let run_result: anyhow::Result<()> = async {
+        tokio::fs::create_dir_all(&video_dir).await?;
+        let user_info = clip.overridden_profile_data.as_ref().map_or_else(
+            || UserInfo {
+                user_id: Cow::Borrowed(clip.creator.id.as_str()),
+                display_name: Cow::Borrowed(clip.creator.name.as_str()),
+                username: Cow::Owned(format!("@{}", clip.creator.username)),
+            },
+            |profile| UserInfo {
+                user_id: Cow::Owned(format!("profile_{}", profile.id)),
+                display_name: Cow::Borrowed(profile.line1.as_str()),
+                username: Cow::Borrowed(profile.line2.as_str()),
+            },
+        );
 
-    let file_content =
-        toml::to_string_pretty(&user_info).context("failed to serialise user info")?;
+        let file_content =
+            toml::to_string_pretty(&user_info).context("failed to serialise user info")?;
 
-    let mut info_file = tokio::fs::File::create(&info_path).await?;
-    info_file.write_all(file_content.as_bytes()).await?;
+        let mut info_file = tokio::fs::File::create(&info_path).await?;
+        info_file.write_all(file_content.as_bytes()).await?;
 
-    let filename = clip
-        .url
-        .path_segments()
-        .and_then(|mut segments| segments.next_back())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("video.mp4");
+        let filename = clip
+            .url
+            .path_segments()
+            .and_then(|mut segments| segments.next_back())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("video.mp4");
 
-    let path = video_dir.join(filename);
+        let path = video_dir.join(filename);
 
-    let response = client
-        .get(clip.url.clone())
-        .send()
-        .await?
-        .error_for_status()?;
+        let response = send_get_with_retry(client, clip.url.as_str(), 3).await?;
 
-    if let Some(len) = response.content_length() {
-        pb.set_length(len);
+        if let Some(len) = response.content_length() {
+            pb.set_length(len);
+        }
+
+        let mut file = tokio::fs::File::create(&path).await?;
+        let mut stream = response.bytes_stream();
+
+        let stream_res: anyhow::Result<()> = async {
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk?;
+                file.write_all(&chunk).await?;
+                pb.inc(chunk.len() as u64);
+            }
+            file.flush().await?;
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = stream_res {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(err);
+        }
+
+        Ok(())
     }
+    .await;
 
-    let mut file = tokio::fs::File::create(&path).await?;
-    let mut stream = response.bytes_stream();
-
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        file.write_all(&chunk).await?;
-        pb.inc(chunk.len() as u64);
+    match run_result {
+        Ok(()) => {
+            pb.finish_with_message(format!("Saved {}", clip.title));
+            Ok(())
+        }
+        Err(err) => {
+            pb.finish_with_message(format!("Failed {}", clip.title));
+            Err(err)
+        }
     }
-
-    pb.finish_with_message(format!("Saved {}", clip.title));
-
-    Ok(())
 }
 
 /// downloads selected files from ttcore.gurkz.me

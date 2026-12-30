@@ -6,7 +6,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::tempdir;
 
@@ -15,23 +15,75 @@ pub struct FfmpegPaths {
     pub ffprobe: OsString,
 }
 
+fn find_in_path(binary_name: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+
+    let extensions: Vec<String> = if cfg!(windows) {
+        env::var_os("PATHEXT")
+            .map(|exts| {
+                exts.to_string_lossy()
+                    .split(';')
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| vec![".exe".to_string(), ".cmd".to_string(), ".bat".to_string()])
+    } else {
+        vec![String::new()]
+    };
+
+    for dir in env::split_paths(&path_var) {
+        if cfg!(windows) && Path::new(binary_name).extension().is_some() {
+            let candidate = dir.join(binary_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        } else {
+            for ext in &extensions {
+                let file_name = if ext.is_empty() {
+                    binary_name.to_string()
+                } else {
+                    format!("{binary_name}{ext}")
+                };
+                let candidate = dir.join(file_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn resolve_binary(name: &str, fallback_dir: &Path) -> OsString {
+    if let Some(system_path) = find_in_path(name) {
+        return system_path.into_os_string();
+    }
+
+    let mut local_path = fallback_dir.join(name);
+    if cfg!(windows) {
+        local_path.set_extension("exe");
+    }
+
+    eprintln!(
+        "Warning: system '{name}' not found in PATH; falling back to local binary at {}",
+        local_path.display()
+    );
+
+    local_path.into_os_string()
+}
+
 pub fn get_local_ffmpeg_paths() -> FfmpegPaths {
     let bin_dir = env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("data")
         .join("bin");
 
-    let mut ffmpeg_path = bin_dir.join("ffmpeg");
-    let mut ffprobe_path = bin_dir.join("ffprobe");
-
-    if cfg!(windows) {
-        ffmpeg_path.set_extension("exe");
-        ffprobe_path.set_extension("exe");
-    }
-
     FfmpegPaths {
-        ffmpeg: ffmpeg_path.into_os_string(),
-        ffprobe: ffprobe_path.into_os_string(),
+        ffmpeg: resolve_binary("ffmpeg", &bin_dir),
+        ffprobe: resolve_binary("ffprobe", &bin_dir),
     }
 }
 
@@ -117,7 +169,7 @@ pub fn download_ffmpeg_cmd() -> Result<()> {
     }
 }
 
-fn write_license_file(bin_dir: &std::path::Path, download_url: &str) -> Result<()> {
+fn write_license_file(bin_dir: &Path, download_url: &str) -> Result<()> {
     let license_path = bin_dir.join("THIRD_PARTY_LICENSES.txt");
 
     let binary_filename = download_url
