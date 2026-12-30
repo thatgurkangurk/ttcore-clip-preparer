@@ -1,5 +1,5 @@
 [tools]
 jq = "latest"
 just = "latest"
-mold = "latest"
+mold = { version = "latest", os = ["linux"] }
 rust = { version = "stable", targets = "x86_64-pc-windows-gnu", components = "llvm-tools-preview" }
